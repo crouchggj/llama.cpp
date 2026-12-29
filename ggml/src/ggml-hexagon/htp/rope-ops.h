@@ -5,7 +5,7 @@
 #include "hex-fastdiv.h"
 #include "htp-vtcm.h"
 
-#define HTP_ROPE_SPAD_BLOCK  8
+#define HTP_ROPE_SPAD_BLOCK  32
 #define HTP_ROPE_SPAD_NSLOTS 4
 #define HTP_ROPE_SPAD_NROWS  (HTP_ROPE_SPAD_BLOCK * HTP_ROPE_SPAD_NSLOTS)
 

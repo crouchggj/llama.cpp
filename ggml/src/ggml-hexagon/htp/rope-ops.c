@@ -833,9 +833,84 @@ static __attribute__((noinline)) void rope_neox_f16_aa_inplace(const struct htp_
                    uint32_t nr, const float * restrict theta_cache) {
     const uint32_t n_offs = rctx->n_offs;
     const uint32_t ne     = rctx->ne_rot;
+    const size_t   stride = rctx->src0_row_size_aligned;
+    const size_t   off_b  = (size_t) n_offs * sizeof(_Float16);
+
+    if (ne == 64) {
+        const HVX_Vector * vt = (const HVX_Vector *) theta_cache;
+        const HVX_Vector f16_max = hvx_vec_splat_f32(65504.0f);
+        const HVX_Vector f16_min = hvx_vec_splat_f32(-65504.0f);
+#if __HVX_ARCH__ < 79
+        const HVX_Vector one_hf  = hvx_vec_splat_f16(1.0f);
+        const HVX_Vector zero    = Q6_V_vzero();
+        const HVX_Vector vcos_qf = Q6_Vqf32_vadd_VsfVsf(vt[0], zero);
+        const HVX_Vector vsin_qf = Q6_Vqf32_vadd_VsfVsf(vt[1], zero);
+#else
+        const HVX_Vector vcos    = vt[0];
+        const HVX_Vector vsin    = vt[1];
+#endif
+        #pragma unroll(2)
+        for (uint32_t i = 0; i < nr; i++) {
+            HVX_Vector * vp = (HVX_Vector *) (src + (size_t) i * stride + off_b);
+            HVX_Vector v = *vp;
+            HVX_Vector o0, o1;
+#if __HVX_ARCH__ < 79
+            HVX_VectorPair xp = Q6_Wqf32_vmpy_VhfVhf(Q6_Vh_vshuff_Vh(v), one_hf);
+            hvx_rope_neox_mul_qf32(Q6_V_lo_W(xp), Q6_V_hi_W(xp), vcos_qf, vsin_qf, &o0, &o1);
+#else
+            HVX_VectorPair xp = hvx_vec_f16_to_f32(v);
+            hvx_rope_neox_mul(Q6_V_lo_W(xp), Q6_V_hi_W(xp), vcos, vsin, &o0, &o1);
+#endif
+            *vp = hvx_vec_f32_to_f16(hvx_vec_clamp_f16_f32_vec(o0, f16_min, f16_max),
+                                     hvx_vec_clamp_f16_f32_vec(o1, f16_min, f16_max));
+        }
+        return;
+    }
+
+    if (ne == 128) {
+        const HVX_Vector * vt = (const HVX_Vector *) theta_cache;
+        const HVX_Vector f16_max = hvx_vec_splat_f32(65504.0f);
+        const HVX_Vector f16_min = hvx_vec_splat_f32(-65504.0f);
+#if __HVX_ARCH__ < 79
+        const HVX_Vector one_hf   = hvx_vec_splat_f16(1.0f);
+        const HVX_Vector zero     = Q6_V_vzero();
+        const HVX_Vector vcos0_qf = Q6_Vqf32_vadd_VsfVsf(vt[0], zero);
+        const HVX_Vector vsin0_qf = Q6_Vqf32_vadd_VsfVsf(vt[1], zero);
+        const HVX_Vector vcos1_qf = Q6_Vqf32_vadd_VsfVsf(vt[2], zero);
+        const HVX_Vector vsin1_qf = Q6_Vqf32_vadd_VsfVsf(vt[3], zero);
+#else
+        const HVX_Vector vcos0 = vt[0];
+        const HVX_Vector vsin0 = vt[1];
+        const HVX_Vector vcos1 = vt[2];
+        const HVX_Vector vsin1 = vt[3];
+#endif
+        for (uint32_t i = 0; i < nr; i++) {
+            HVX_Vector * vp = (HVX_Vector *) (src + (size_t) i * stride + off_b);
+            HVX_Vector v0 = vp[0];
+            HVX_Vector v1 = vp[1];
+            HVX_Vector o0_lo, o1_lo, o0_hi, o1_hi;
+#if __HVX_ARCH__ < 79
+            HVX_VectorPair vp0 = Q6_Wqf32_vmpy_VhfVhf(Q6_Vh_vshuff_Vh(v0), one_hf);
+            HVX_VectorPair vp1 = Q6_Wqf32_vmpy_VhfVhf(Q6_Vh_vshuff_Vh(v1), one_hf);
+            hvx_rope_neox_mul_qf32(Q6_V_lo_W(vp0), Q6_V_lo_W(vp1), vcos0_qf, vsin0_qf, &o0_lo, &o1_lo);
+            hvx_rope_neox_mul_qf32(Q6_V_hi_W(vp0), Q6_V_hi_W(vp1), vcos1_qf, vsin1_qf, &o0_hi, &o1_hi);
+#else
+            HVX_VectorPair vp0 = hvx_vec_f16_to_f32(v0);
+            HVX_VectorPair vp1 = hvx_vec_f16_to_f32(v1);
+            hvx_rope_neox_mul(Q6_V_lo_W(vp0), Q6_V_lo_W(vp1), vcos0, vsin0, &o0_lo, &o1_lo);
+            hvx_rope_neox_mul(Q6_V_hi_W(vp0), Q6_V_hi_W(vp1), vcos1, vsin1, &o0_hi, &o1_hi);
+#endif
+            vp[0] = hvx_vec_f32_to_f16(hvx_vec_clamp_f16_f32_vec(o0_lo, f16_min, f16_max),
+                                       hvx_vec_clamp_f16_f32_vec(o0_hi, f16_min, f16_max));
+            vp[1] = hvx_vec_f32_to_f16(hvx_vec_clamp_f16_f32_vec(o1_lo, f16_min, f16_max),
+                                       hvx_vec_clamp_f16_f32_vec(o1_hi, f16_min, f16_max));
+        }
+        return;
+    }
+
     #pragma unroll(4)
     for (uint32_t i = 0; i < nr; i++) {
-        _Float16 * s = (_Float16 *) (src + i * rctx->src0_row_size_aligned);
+        _Float16 * s = (_Float16 *) (src + i * stride);
         hvx_rope_neox_f16_aa(s + n_offs, s + n_offs, ne, theta_cache);
     }
 }
@@ -1290,9 +1365,9 @@ static int execute_op_rope(struct htp_ops_context * octx) {
         cs_i2_count = i2_last - i2_first + 1;
     }
 
-    // Precompute cos/sin and batch DMAs across tokens only when ne1 < HTP_ROPE_SPAD_BLOCK;
-    // for larger ne1, rope_task already issues full DMA blocks and overlaps cos/sin with DMA.
-    const bool want_precomp = (ne1 < HTP_ROPE_SPAD_BLOCK) && (cs_i2_count > 1) &&
+    // Precompute cos/sin and batch DMAs across tokens when ne1 is small enough that
+    // per-token DMA blocks underutilize the pipeline; rope_task_precomp handles any ne1.
+    const bool want_precomp = (ne1 <= 2 * HTP_ROPE_SPAD_BLOCK) && (cs_i2_count > 1) &&
                               (src0->nb[2] == ne1 * src0->nb[1]) &&
                               (dst->nb[2] == ne1 * dst->nb[1]);
 
