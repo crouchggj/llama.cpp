@@ -2767,8 +2767,25 @@ static inline void hvx_gelu_f16_aa(uint8_t * restrict dst, const uint8_t * restr
     const uint32_t nvec = n / VLEN_FP16;
     const uint32_t nloe = n % VLEN_FP16;
 
-    _Pragma("unroll(2)")
-    for (uint32_t i = 0; i < nvec; i++) {
+    const HVX_Vector v_coef_a        = hvx_vec_splat_f16(0.044715f);
+    const HVX_Vector v_two_sqrt_2_pi = hvx_vec_splat_f16(1.5957691216057308f);
+    const HVX_Vector v_one           = hvx_vec_splat_f16(1.0f);
+
+    uint32_t i = 0;
+    for (; i + 1 < nvec; i += 2) {
+        HVX_Vector x0    = vsrc[i + 0];
+        HVX_Vector x1    = vsrc[i + 1];
+        HVX_Vector x2_0  = hvx_vec_mul_f16_f16(x0, x0);
+        HVX_Vector x2_1  = hvx_vec_mul_f16_f16(x1, x1);
+        HVX_Vector coef0 = hvx_vec_add_f16_f16(hvx_vec_mul_f16_f16(x2_0, v_coef_a), v_one);
+        HVX_Vector coef1 = hvx_vec_add_f16_f16(hvx_vec_mul_f16_f16(x2_1, v_coef_a), v_one);
+        HVX_Vector y2_0  = hvx_vec_mul_f16_f16(hvx_vec_mul_f16_f16(x0, coef0), v_two_sqrt_2_pi);
+        HVX_Vector y2_1  = hvx_vec_mul_f16_f16(hvx_vec_mul_f16_f16(x1, coef1), v_two_sqrt_2_pi);
+        HVX_VectorPair sigp = hvx_vec_fast_sigmoid_f16_pair(y2_0, y2_1);
+        vdst[i + 0] = hvx_vec_mul_f16_f16(x0, Q6_V_lo_W(sigp));
+        vdst[i + 1] = hvx_vec_mul_f16_f16(x1, Q6_V_hi_W(sigp));
+    }
+    if (i < nvec) {
         vdst[i] = hvx_vec_gelu_f16(vsrc[i]);
     }
     if (nloe) {

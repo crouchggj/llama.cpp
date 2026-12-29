@@ -215,11 +215,12 @@ static inline void hvx_exp_f32(uint8_t * restrict dst, const uint8_t * restrict 
 }
 
 // 2^x on 64 fp16 lanes, requires x <= 0
-#if __HVX_ARCH__ >= 81
 #define HVX_EXP2_FIXED_G0 (-12573)
 #define HVX_EXP2_FIXED_G1 (15210)
 #define HVX_EXP2_FIXED_G2 (-2645)
 #define HVX_EXP2_FIXED_G2_PAIR ((int32_t) ((uint32_t) (uint16_t) HVX_EXP2_FIXED_G2 * 0x00010001u))
+
+#if __HVX_ARCH__ >= 81
 
 static inline HVX_Vector hvx_vec_exp2_neg_f16(HVX_Vector x_v) {
     const HVX_Vector z   = Q6_Vuh_vmin_VuhVuh(Q6_V_vand_VV(x_v, Q6_Vh_vsplat_R(0x7FFF)), Q6_Vh_vsplat_R(0x4E40));
