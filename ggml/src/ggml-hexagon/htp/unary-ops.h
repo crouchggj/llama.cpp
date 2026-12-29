@@ -49,6 +49,8 @@ static inline bool htp_op_is_unary(uint32_t opcode) {
         case HTP_OP_CLAMP:
         case HTP_OP_LEAKY_RELU:
         case HTP_OP_NORM:
+        case HTP_OP_NORM_MUL:
+        case HTP_OP_NORM_MUL_ADD:
         case HTP_OP_RMS_NORM:
         case HTP_OP_RMS_NORM_MUL:
         case HTP_OP_RMS_NORM_MUL_ADD:
@@ -86,6 +88,8 @@ static inline bool htp_unary_is_elementwise(uint32_t opcode) {
     }
     switch (opcode) {
         case HTP_OP_NORM:
+        case HTP_OP_NORM_MUL:
+        case HTP_OP_NORM_MUL_ADD:
         case HTP_OP_RMS_NORM:
         case HTP_OP_RMS_NORM_MUL:
         case HTP_OP_RMS_NORM_MUL_ADD:
@@ -134,13 +138,15 @@ static inline void htp_unary_vtcm_layout_build(
     uint32_t src1_nrows,
     uint32_t n_hvx
 ) {
-    const bool has_src1_mul = (op == HTP_OP_RMS_NORM_MUL || op == HTP_OP_RMS_NORM_MUL_ADD || op == HTP_OP_RMS_NORM_MUL_GLU);
+    const bool has_src1_mul = (op == HTP_OP_RMS_NORM_MUL || op == HTP_OP_RMS_NORM_MUL_ADD || op == HTP_OP_RMS_NORM_MUL_GLU ||
+                               op == HTP_OP_NORM_MUL || op == HTP_OP_NORM_MUL_ADD);
     const bool has_src2     = (op == HTP_OP_RMS_NORM_MUL_ADD || op == HTP_OP_RMS_NORM_MUL_GLU);
+    const bool has_src2_bc  = (op == HTP_OP_NORM_MUL_ADD);
 
     L->src0_row_size_aligned = hex_round_up(src0_data_row_size, 128);
     L->dst_row_size_aligned  = hex_round_up(dst_data_row_size,  128);
     L->src1_row_size_aligned = has_src1_mul ? hex_round_up(src1_data_row_size, 128) : 0;
-    L->src2_row_size_aligned = has_src2 ? hex_round_up(src2_data_row_size, 128) : 0;
+    L->src2_row_size_aligned = (has_src2 || has_src2_bc) ? hex_round_up(src2_data_row_size, 128) : 0;
 
     if (col_tile > 0) {
         L->src0_bytes = (size_t) col_tile * src0_elem_size * 2;
@@ -149,7 +155,7 @@ static inline void htp_unary_vtcm_layout_build(
         L->src2_bytes = has_src2 ? ((size_t) col_tile * src2_elem_size * 2) : 0;
     } else {
         L->src0_bytes = L->src0_row_size_aligned * block * 2;
-        L->src2_bytes = has_src2 ? (L->src2_row_size_aligned * block * 2) : 0;
+        L->src2_bytes = has_src2 ? (L->src2_row_size_aligned * block * 2) : (has_src2_bc ? L->src2_row_size_aligned : 0);
         L->dst_bytes  = L->dst_row_size_aligned  * block * 2;
         if (has_src1_mul) {
             L->src1_bytes = broadcast_src1 ? (L->src1_row_size_aligned * src1_nrows) : (L->src1_row_size_aligned * block * 2);
@@ -184,19 +190,21 @@ static inline void htp_unary_solve_layout(
     uint32_t * out_col_tile,
     uint32_t * out_vtcm_row_per_hvx
 ) {
-    const bool has_src1_mul = (op == HTP_OP_RMS_NORM_MUL || op == HTP_OP_RMS_NORM_MUL_ADD || op == HTP_OP_RMS_NORM_MUL_GLU);
+    const bool has_src1_mul = (op == HTP_OP_RMS_NORM_MUL || op == HTP_OP_RMS_NORM_MUL_ADD || op == HTP_OP_RMS_NORM_MUL_GLU ||
+                               op == HTP_OP_NORM_MUL || op == HTP_OP_NORM_MUL_ADD);
     const bool has_src2     = (op == HTP_OP_RMS_NORM_MUL_ADD || op == HTP_OP_RMS_NORM_MUL_GLU);
+    const bool has_src2_bc  = (op == HTP_OP_NORM_MUL_ADD);
 
     const size_t eff_dst_elem_size  = (op == HTP_OP_HADAMARD) ? sizeof(float) : dst_elem_size;
     const size_t src0_data_row_size = ne00 * src0_elem_size;
     const size_t dst_data_row_size  = ne10 * eff_dst_elem_size;
     const size_t src1_data_row_size = has_src1_mul ? (ne11 * src1_elem_size) : 0;
-    const size_t src2_data_row_size = has_src2 ? (ne00 * src2_elem_size) : 0;
+    const size_t src2_data_row_size = (has_src2 || has_src2_bc) ? (ne00 * src2_elem_size) : 0;
 
     const size_t src0_row_size_aligned = hex_round_up(src0_data_row_size, 128);
     const size_t dst_row_size_aligned  = hex_round_up(dst_data_row_size,  128);
     const size_t src1_row_size_aligned = has_src1_mul ? hex_round_up(src1_data_row_size, 128) : 0;
-    const size_t src2_row_size_aligned = has_src2 ? hex_round_up(src2_data_row_size, 128) : 0;
+    const size_t src2_row_size_aligned = (has_src2 || has_src2_bc) ? hex_round_up(src2_data_row_size, 128) : 0;
 
     size_t vtcm_size_per_row = 0;
     size_t vtcm_row_per_hvx = 0;
@@ -206,6 +214,11 @@ static inline void htp_unary_solve_layout(
         size_t available_vtcm  = (vtcm_size > src1_vtcm_total) ? (vtcm_size - src1_vtcm_total) : 0;
         vtcm_size_per_row      = 2 * (src0_row_size_aligned + src2_row_size_aligned + dst_row_size_aligned);
         vtcm_row_per_hvx       = available_vtcm / (n_hvx * vtcm_size_per_row);
+    } else if (op == HTP_OP_NORM_MUL || op == HTP_OP_NORM_MUL_ADD) {
+        size_t bc_vtcm_total  = n_hvx * (src1_row_size_aligned * src1_nrows + (has_src2_bc ? src2_row_size_aligned : 0));
+        size_t available_vtcm = (vtcm_size > bc_vtcm_total) ? (vtcm_size - bc_vtcm_total) : 0;
+        vtcm_size_per_row     = 2 * (src0_row_size_aligned + dst_row_size_aligned);
+        vtcm_row_per_hvx      = available_vtcm / (n_hvx * vtcm_size_per_row);
     } else if (op == HTP_OP_RMS_NORM_MUL) {
         if (broadcast_src1) {
             size_t available_vtcm = vtcm_size;
@@ -231,7 +244,8 @@ static inline void htp_unary_solve_layout(
     }
 
     const bool is_rms_norm  = (op == HTP_OP_RMS_NORM || op == HTP_OP_RMS_NORM_MUL || op == HTP_OP_RMS_NORM_MUL_ADD || op == HTP_OP_RMS_NORM_MUL_GLU);
-    const bool is_reduction = (op == HTP_OP_NORM || is_rms_norm || op == HTP_OP_L2_NORM || op == HTP_OP_HADAMARD);
+    const bool is_reduction = (op == HTP_OP_NORM || op == HTP_OP_NORM_MUL || op == HTP_OP_NORM_MUL_ADD ||
+                               is_rms_norm || op == HTP_OP_L2_NORM || op == HTP_OP_HADAMARD);
     uint32_t col_tile = 0;
 
     if (vtcm_row_per_hvx == 0 && (!is_reduction || is_rms_norm)) {

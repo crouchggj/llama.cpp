@@ -896,6 +896,8 @@ static bool htp_lower_is_seed_owner(const htp_opnode & owner, const ggml_tensor 
         case HTP_OP_MUL_MAT_NX_GLU:
         case HTP_OP_MUL_MAT_ID_NX:
         case HTP_OP_FLASH_ATTN_EXT:
+        case HTP_OP_NORM_MUL:
+        case HTP_OP_NORM_MUL_ADD:
         case HTP_OP_RMS_NORM:
         case HTP_OP_RMS_NORM_MUL:
         case HTP_OP_RMS_NORM_MUL_ADD:
