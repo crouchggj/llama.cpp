@@ -222,16 +222,24 @@ static inline HVX_VectorPred mrope_mask_eq1(const float * m) {
     return Q6_Q_vcmp_gt_VsfVsf(hvx_vmemu(m), Q6_V_vzero());
 }
 
-// IMROPE without wrap: theta[k] = pos[k % 3] * scale^k
-static inline HVX_Vector mrope_thetas_imrope_mod3(float pos_t, float pos_h, float pos_w,
-                                                  uint32_t k0, HVX_Vector v_powers, float scale_block) {
+// IMROPE without wrap: theta[k] = pos[section(k)] * scale^k
+static inline HVX_Vector mrope_thetas_imrope_vec(float pos_t, float pos_h, float pos_w, float pos_e,
+                                                 uint32_t k0, const int32_t sections[4],
+                                                 HVX_Vector v_powers, float scale_block) {
     const int r = (int) (k0 % 3);
     const float * mt = (r == 0) ? mrope_mod3_eq0 : (r == 1) ? mrope_mod3_eq2 : mrope_mod3_eq1;
     const float * mh = (r == 0) ? mrope_mod3_eq1 : (r == 1) ? mrope_mod3_eq0 : mrope_mod3_eq2;
+    const float * mw = (r == 0) ? mrope_mod3_eq2 : (r == 1) ? mrope_mod3_eq1 : mrope_mod3_eq0;
 
-    HVX_Vector v = hvx_vec_splat_f32(pos_w);
-    v = Q6_V_vmux_QVV(mrope_mask_eq1(mh), hvx_vec_splat_f32(pos_h), v);
-    v = Q6_V_vmux_QVV(mrope_mask_eq1(mt), hvx_vec_splat_f32(pos_t), v);
+    HVX_Vector v_k = hvx_vec_add_f32_f32(hvx_vec_splat_f32((float) k0), hvx_vmemu(mrope_k_ramp));
+    HVX_VectorPred p_t = Q6_Q_and_QQ(mrope_mask_eq1(mt), Q6_Q_vcmp_gt_VsfVsf(hvx_vec_splat_f32((float) (3 * sections[0])), v_k));
+    HVX_VectorPred p_h = Q6_Q_and_QQ(mrope_mask_eq1(mh), Q6_Q_vcmp_gt_VsfVsf(hvx_vec_splat_f32((float) (3 * sections[1])), v_k));
+    HVX_VectorPred p_w = Q6_Q_and_QQ(mrope_mask_eq1(mw), Q6_Q_vcmp_gt_VsfVsf(hvx_vec_splat_f32((float) (3 * sections[2])), v_k));
+
+    HVX_Vector v = hvx_vec_splat_f32(pos_e);
+    v = Q6_V_vmux_QVV(p_w, hvx_vec_splat_f32(pos_w), v);
+    v = Q6_V_vmux_QVV(p_h, hvx_vec_splat_f32(pos_h), v);
+    v = Q6_V_vmux_QVV(p_t, hvx_vec_splat_f32(pos_t), v);
     v = hvx_vec_mul_f32_f32(v, v_powers);
     return hvx_vec_mul_f32_f32(v, hvx_vec_splat_f32(scale_block));
 }
@@ -283,11 +291,21 @@ static __attribute__((noinline)) void mrope_cache_init(const float    pos_t,
     const uint32_t n_pairs = n_cache / 2;
 
     const bool no_wrap = (sect_dims > 0) && (n_pairs <= (uint32_t) sect_dims);
+
+    // fast path for vision mrope where theta resets after each 16-pair section (e.g. Qwen2/3-VL)
+    if (indep_sects && !is_imrope && ext_factor == 0.0f && no_wrap && n_cache == 64 && sections[0] == 16 && sections[1] >= 16) {
+        HVX_Vector v_pow   = hvx_vmemu(theta_powers);
+        HVX_Vector v_pow_h = Q6_V_vror_VR(v_pow, 16 * 4);
+        HVX_VectorPred lt_16 = Q6_Q_vsetq_R(16 * 4);
+        HVX_Vector v_pos   = Q6_V_vmux_QVV(lt_16, hvx_vec_splat_f32(pos_t), hvx_vec_splat_f32(pos_h));
+        HVX_Vector v_p     = Q6_V_vmux_QVV(lt_16, v_pow, v_pow_h);
+        HVX_Vector v_theta = hvx_vec_mul_f32_f32(v_pos, v_p);
+        rope_cache_hvx_32(cache, 0, v_theta, freq_factors, hvx_vec_splat_f32(freq_scale), hvx_vec_splat_f32(mscale));
+        return;
+    }
+
     const bool imrope_mod3 = is_imrope && !indep_sects && no_wrap
-        && sections[0] > 0 && sections[1] > 0 && sections[2] > 0
-        && n_pairs <= (uint32_t) (3 * sections[0])
-        && n_pairs <= (uint32_t) (3 * sections[1] + 1)
-        && n_pairs <= (uint32_t) (3 * sections[2] + 2);
+        && sections[0] > 0 && sections[1] > 0 && sections[2] > 0;
     const bool contig = !is_imrope && !indep_sects && no_wrap;
 
     if (ext_factor == 0.0f && (imrope_mod3 || contig)) {
@@ -301,7 +319,7 @@ static __attribute__((noinline)) void mrope_cache_init(const float    pos_t,
             const uint32_t i0 = b * 64;
             const uint32_t k0 = b * 32;
             HVX_Vector v_theta = imrope_mod3
-                ? mrope_thetas_imrope_mod3(pos_t, pos_h, pos_w, k0, v_powers, scale_block)
+                ? mrope_thetas_imrope_vec(pos_t, pos_h, pos_w, pos_e, k0, sections, v_powers, scale_block)
                 : mrope_thetas_contig(pos_t, pos_h, pos_w, pos_e, k0, sections[0], sec_w, sec_e,
                                       v_powers, scale_block);
             rope_cache_hvx_32(cache, i0, v_theta, freq_factors, v_freq_scale, v_mscale);
